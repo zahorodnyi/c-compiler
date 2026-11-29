@@ -1,6 +1,9 @@
+#include "ast.hpp"
 #include "cli.hpp"
+#include "frontend.hpp"
 
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 
 int main(int argc, char* argv[]) {
@@ -9,6 +12,33 @@ int main(int argc, char* argv[]) {
         return opts.error();
     }
 
-    std::cout << "Input: " << opts->input_file << "\n";
-    return EXIT_SUCCESS;
+    auto program = cc::parse_file(opts->input_file);
+    if (!program) {
+        std::cerr << program.error() << "\n";
+        return EXIT_FAILURE;
+    }
+
+    auto write_output = [&](auto&& fn) -> int {
+        if (opts->output_file.empty()) {
+            fn(std::cout);
+            return EXIT_SUCCESS;
+        }
+        std::ofstream out(opts->output_file);
+        if (!out) {
+            std::cerr << "error: cannot write to '" << opts->output_file << "'\n";
+            return EXIT_FAILURE;
+        }
+        fn(out);
+        return EXIT_SUCCESS;
+    };
+
+    switch (opts->action) {
+        case cc::Action::DumpAst:
+            return write_output([&](std::ostream& out) { cc::dump_ast_text(*program, out); });
+        case cc::Action::DumpAstJson:
+            return write_output([&](std::ostream& out) { cc::dump_ast_json(*program, out); });
+        default:
+            std::cerr << "error: selected mode is not implemented yet\n";
+            return EXIT_FAILURE;
+    }
 }
