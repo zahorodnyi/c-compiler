@@ -1,6 +1,7 @@
 #include "ast.hpp"
 #include "cli.hpp"
 #include "frontend.hpp"
+#include "interp.hpp"
 #include "sema.hpp"
 
 #include <cstdlib>
@@ -50,6 +51,15 @@ int main(int argc, char* argv[]) {
 
     if (opts->action == cc::Action::Check) {
         return EXIT_SUCCESS;
+    }
+
+    if (opts->action == cc::Action::Run) {
+        auto rc = cc::run_program(*program, opts->input_file, std::cout);
+        if (!rc) {
+            std::cerr << rc.error() << "\n";
+            return EXIT_FAILURE;
+        }
+        return *rc;
     }
 
     std::cerr << "error: selected mode is not implemented yet\n";
