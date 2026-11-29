@@ -1,6 +1,7 @@
 #include "ast.hpp"
 #include "cli.hpp"
 #include "frontend.hpp"
+#include "sema.hpp"
 
 #include <cstdlib>
 #include <fstream>
@@ -32,13 +33,25 @@ int main(int argc, char* argv[]) {
         return EXIT_SUCCESS;
     };
 
-    switch (opts->action) {
-        case cc::Action::DumpAst:
-            return write_output([&](std::ostream& out) { cc::dump_ast_text(*program, out); });
-        case cc::Action::DumpAstJson:
-            return write_output([&](std::ostream& out) { cc::dump_ast_json(*program, out); });
-        default:
-            std::cerr << "error: selected mode is not implemented yet\n";
-            return EXIT_FAILURE;
+    if (opts->action == cc::Action::DumpAst) {
+        return write_output([&](std::ostream& out) { cc::dump_ast_text(*program, out); });
     }
+    if (opts->action == cc::Action::DumpAstJson) {
+        return write_output([&](std::ostream& out) { cc::dump_ast_json(*program, out); });
+    }
+
+    auto errors = cc::check_semantics(*program, opts->input_file);
+    if (!errors.empty()) {
+        for (const auto& err : errors) {
+            std::cerr << err << "\n";
+        }
+        return EXIT_FAILURE;
+    }
+
+    if (opts->action == cc::Action::Check) {
+        return EXIT_SUCCESS;
+    }
+
+    std::cerr << "error: selected mode is not implemented yet\n";
+    return EXIT_FAILURE;
 }
