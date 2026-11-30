@@ -23,7 +23,7 @@ GEN_WARN_FLAGS := -Wno-unused-function \
                   -Wno-deprecated-register \
                   -Wno-sign-compare
 
-.PHONY: all clean
+.PHONY: all test clean
 
 all: $(TARGET)
 
@@ -47,6 +47,9 @@ $(BUILD_DIR)/lex.yy.o: $(FLEX_C) $(BISON_H)
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+test: $(TARGET)
+	@./tests/run_tests.sh
 
 clean:
 	rm -rf $(BUILD_DIR)
