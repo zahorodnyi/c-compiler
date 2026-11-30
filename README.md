@@ -7,7 +7,7 @@ Compiler and AST interpreter for a subset of C targeting **macOS ARM64**, writte
 - **Frontend:** Flex lexer and conflict-free Bison LALR(1) parser (`src/lexer.l`, `src/parser.y`).
 - **Semantic Analysis:** Nested lexical scopes, symbol resolution, function signature and return-type checks (`src/sema.*`).
 - **Execution & Codegen:** Direct AST tree-walk interpreter (`src/interp.*`) and Darwin ARM64 assembly generator (`src/codegen.*`).
-- **AST Explorer:** Standalone browser visualizer in `web/index.html` (D3.js).
+- **AST Explorer:** Standalone browser visualizer in `web/` (D3.js).
 
 ### Supported C Subset
 

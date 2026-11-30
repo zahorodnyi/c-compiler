@@ -1,0 +1,299 @@
+:root {
+  --bg: #0f1117;
+  --panel: #161922;
+  --panel-alt: #1d2130;
+  --border: #282e3f;
+  --text: #e6e9f2;
+  --muted: #8b93a7;
+  --accent: #5b8def;
+
+  --decl-bg: #1c2847;
+  --decl-stroke: #5b8def;
+  --stmt-bg: #352718;
+  --stmt-stroke: #e5993e;
+  --expr-bg: #16332b;
+  --expr-stroke: #3ecf8e;
+  --lit-bg: #29203b;
+  --lit-stroke: #a78bfa;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.brand-tag,
+.node text.label,
+.badge text,
+.kv-val,
+.hint-box code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+header {
+  height: 50px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  flex-shrink: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.brand-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  font: 500 12.5px inherit;
+  color: var(--text);
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 11px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: #252b3d;
+  border-color: #3a4259;
+}
+
+.btn.primary {
+  background: #213768;
+  border-color: var(--accent);
+}
+
+.btn.primary:hover {
+  background: #294480;
+}
+
+main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+#canvas-wrap {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background-image: radial-gradient(#232838 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+#canvas-wrap.dragover::after {
+  content: "Drop AST JSON file";
+  position: absolute;
+  inset: 16px;
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  background: rgba(15, 17, 23, 0.85);
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent);
+  pointer-events: none;
+}
+
+svg {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  display: block;
+}
+
+svg:active {
+  cursor: grabbing;
+}
+
+.link {
+  fill: none;
+  stroke: #343c52;
+  stroke-width: 1.5px;
+}
+
+.node {
+  cursor: pointer;
+}
+
+.node rect.card {
+  rx: 6px;
+  ry: 6px;
+  stroke-width: 1.4px;
+}
+
+.node.decl rect.card { fill: var(--decl-bg); stroke: var(--decl-stroke); }
+.node.stmt rect.card { fill: var(--stmt-bg); stroke: var(--stmt-stroke); }
+.node.expr rect.card { fill: var(--expr-bg); stroke: var(--expr-stroke); }
+.node.lit  rect.card { fill: var(--lit-bg);  stroke: var(--lit-stroke);  }
+
+.node:hover rect.card {
+  filter: brightness(1.16);
+}
+
+.node.selected rect.card {
+  stroke-width: 2.3px;
+  filter: drop-shadow(0 0 7px rgba(91, 141, 239, 0.4));
+}
+
+.node text {
+  pointer-events: none;
+}
+
+.node text.kind {
+  font-size: 10px;
+  font-weight: 600;
+  fill: var(--muted);
+}
+
+.node text.label {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--text);
+}
+
+.badge rect {
+  fill: var(--panel-alt);
+  stroke: var(--border);
+  stroke-width: 1.2px;
+  rx: 8px;
+  ry: 8px;
+}
+
+.badge text {
+  font-size: 10px;
+  fill: var(--text);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.legend {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  background: rgba(22, 25, 34, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 12px;
+  display: flex;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.dot.decl { background: var(--decl-stroke); }
+.dot.stmt { background: var(--stmt-stroke); }
+.dot.expr { background: var(--expr-stroke); }
+.dot.lit  { background: var(--lit-stroke);  }
+
+aside {
+  width: 270px;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kv {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.kv-key {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.kv-val {
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.hint-box {
+  margin-top: auto;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.hint-box code {
+  font-size: 11px;
+  color: var(--text);
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
