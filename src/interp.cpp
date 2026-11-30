@@ -1,8 +1,10 @@
 #include "interp.hpp"
+#include "scope.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <format>
 #include <ostream>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -10,38 +12,14 @@ namespace cc {
 
 namespace {
 
-template <class... Ts>
-struct Overloaded : Ts... {
-    using Ts::operator()...;
-};
-
-template <class... Ts>
-Overloaded(Ts...) -> Overloaded<Ts...>;
-
 struct RuntimeError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
 struct Frame {
-    std::vector<std::unordered_map<std::string, std::int64_t>> scopes;
+    ScopeStack<std::int32_t> scopes;
     bool returned = false;
-    std::int64_t return_value = 0;
-
-    void push_scope() { scopes.emplace_back(); }
-    void pop_scope() { scopes.pop_back(); }
-
-    void declare(const std::string& name, std::int64_t val) {
-        scopes.back()[name] = val;
-    }
-
-    std::int64_t* lookup(const std::string& name) {
-        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-            if (auto found = it->find(name); found != it->end()) {
-                return &found->second;
-            }
-        }
-        return nullptr;
-    }
+    std::int32_t return_value = 0;
 };
 
 class Interpreter {
@@ -54,12 +32,7 @@ public:
     }
 
     int run() {
-        auto it = functions_.find("main");
-        if (it == functions_.end()) {
-            throw RuntimeError(std::string(filename_) + ":1:1: runtime error: missing 'main'");
-        }
-        std::int64_t rc = call_function(*it->second, {});
-        return static_cast<int>(rc);
+        return call_function(*functions_.at("main"), {});
     }
 
 private:
@@ -68,16 +41,14 @@ private:
     std::unordered_map<std::string, const FunctionDecl*> functions_;
 
     [[noreturn]] void fail(SourceLoc loc, std::string_view msg) const {
-        std::ostringstream oss;
-        oss << filename_ << ":" << loc.line << ":" << loc.col << ": runtime error: " << msg;
-        throw RuntimeError(oss.str());
+        throw RuntimeError(std::format("{}:{}:{}: runtime error: {}", filename_, loc.line, loc.col, msg));
     }
 
-    std::int64_t call_function(const FunctionDecl& fn, const std::vector<std::int64_t>& args) {
+    std::int32_t call_function(const FunctionDecl& fn, const std::vector<std::int32_t>& args) {
         Frame frame;
-        frame.push_scope();
+        frame.scopes.push();
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            frame.declare(fn.params[i].name, args[i]);
+            frame.scopes.declare(fn.params[i].name, args[i]);
         }
 
         for (const auto& stmt : fn.body) {
@@ -97,16 +68,16 @@ private:
         std::visit(
             Overloaded{
                 [&](const BlockStmt& n) {
-                    frame.push_scope();
+                    frame.scopes.push();
                     for (const auto& s : n.stmts) {
                         exec_stmt(*s, frame);
                         if (frame.returned) break;
                     }
-                    frame.pop_scope();
+                    frame.scopes.pop();
                 },
                 [&](const VarDeclStmt& n) {
-                    std::int64_t val = n.init ? eval_expr(*n.init, frame) : 0;
-                    frame.declare(n.name, val);
+                    std::int32_t val = n.init ? eval_expr(*n.init, frame) : 0;
+                    frame.scopes.declare(n.name, val);
                 },
                 [&](const IfStmt& n) {
                     if (eval_expr(*n.cond, frame) != 0) {
@@ -121,7 +92,7 @@ private:
                     }
                 },
                 [&](const ForStmt& n) {
-                    frame.push_scope();
+                    frame.scopes.push();
                     if (n.init) {
                         exec_stmt(*n.init, frame);
                     }
@@ -137,7 +108,7 @@ private:
                             eval_expr(*n.step, frame);
                         }
                     }
-                    frame.pop_scope();
+                    frame.scopes.pop();
                 },
                 [&](const ReturnStmt& n) {
                     frame.return_value = n.value ? eval_expr(*n.value, frame) : 0;
@@ -152,9 +123,9 @@ private:
             stmt.node);
     }
 
-    std::int64_t eval_printf(const CallExpr& call, SourceLoc loc, Frame& frame) {
+    std::int32_t eval_printf(const CallExpr& call, Frame& frame) {
         const auto& fmt = std::get<StrLit>(call.args[0]->node).value;
-        std::vector<std::int64_t> vals;
+        std::vector<std::int32_t> vals;
         vals.reserve(call.args.size() - 1);
         for (std::size_t i = 1; i < call.args.size(); ++i) {
             vals.push_back(eval_expr(*call.args[i], frame));
@@ -163,7 +134,7 @@ private:
         std::string rendered;
         std::size_t arg_idx = 0;
 
-        for (std::size_t i = 0; i < fmt.size(); ++i) {
+        for (std::size_t i = 0; i < fmt.size() && fmt[i] != '\0'; ++i) {
             if (fmt[i] != '%') {
                 rendered += fmt[i];
                 continue;
@@ -175,115 +146,69 @@ private:
             }
 
             std::size_t start = i++;
-            while (i < fmt.size() && (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '0' || fmt[i] == '#')) {
+            while (i < fmt.size() && std::string_view("-+ 0#").contains(fmt[i])) ++i;
+            while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') ++i;
+            if (i < fmt.size() && fmt[i] == '.') {
                 ++i;
-            }
-            while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
-                ++i;
-            }
-            bool is_long_long = false;
-            bool is_long = false;
-            if (i < fmt.size() && fmt[i] == 'l') {
-                ++i;
-                if (i < fmt.size() && fmt[i] == 'l') {
-                    is_long_long = true;
-                    ++i;
-                } else {
-                    is_long = true;
-                }
-            }
-
-            if (i >= fmt.size()) {
-                fail(loc, "incomplete format specifier in 'printf'");
-            }
-            if (arg_idx >= vals.size()) {
-                fail(loc, "not enough arguments for 'printf' format string");
+                while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') ++i;
             }
 
             char conv = fmt[i];
             std::string spec = fmt.substr(start, i - start + 1);
-            std::int64_t v = vals[arg_idx++];
+            std::int32_t v = vals[arg_idx++];
             char buf[128];
 
-            switch (conv) {
-                case 'd':
-                case 'i':
-                    if (is_long_long) {
-                        std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<long long>(v));
-                    } else if (is_long) {
-                        std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<long>(v));
-                    } else {
-                        std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<int>(v));
-                    }
-                    rendered += buf;
-                    break;
-                case 'u':
-                case 'x':
-                case 'X':
-                case 'o':
-                    if (is_long_long) {
-                        std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<unsigned long long>(v));
-                    } else if (is_long) {
-                        std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<unsigned long>(v));
-                    } else {
-                        std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<unsigned int>(v));
-                    }
-                    rendered += buf;
-                    break;
-                case 'c':
-                    rendered += static_cast<char>(v);
-                    break;
-                default:
-                    fail(loc, std::string("unsupported format specifier '%") + conv + "'");
+            int len = (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o')
+                          ? std::snprintf(buf, sizeof(buf), spec.c_str(), static_cast<std::uint32_t>(v))
+                          : std::snprintf(buf, sizeof(buf), spec.c_str(), v);
+            if (len > 0) {
+                rendered.append(buf, std::min<std::size_t>(static_cast<std::size_t>(len), sizeof(buf) - 1));
             }
         }
 
         out_ << rendered;
         out_.flush();
-        return static_cast<std::int64_t>(rendered.size());
+        return static_cast<std::int32_t>(rendered.size());
     }
 
-    std::int64_t eval_expr(const Expr& expr, Frame& frame) {
+    std::int32_t eval_expr(const Expr& expr, Frame& frame) {
         return std::visit(
             Overloaded{
-                [&](const IntLit& n) -> std::int64_t {
+                [&](const IntLit& n) -> std::int32_t {
                     return static_cast<std::int32_t>(n.value);
                 },
-                [&](const StrLit&) -> std::int64_t {
+                [&](const StrLit&) -> std::int32_t {
                     return 0;
                 },
-                [&](const VarExpr& n) -> std::int64_t {
-                    auto* ptr = frame.lookup(n.name);
-                    if (!ptr) {
-                        fail(expr.loc, "undeclared variable '" + n.name + "'");
-                    }
-                    return *ptr;
+                [&](const VarExpr& n) -> std::int32_t {
+                    return *frame.scopes.lookup(n.name);
                 },
-                [&](const AssignExpr& n) -> std::int64_t {
-                    std::int64_t val = static_cast<std::int32_t>(eval_expr(*n.value, frame));
-                    auto* ptr = frame.lookup(n.name);
-                    if (!ptr) {
-                        fail(expr.loc, "undeclared variable '" + n.name + "'");
-                    }
-                    *ptr = val;
+                [&](const AssignExpr& n) -> std::int32_t {
+                    std::int32_t val = eval_expr(*n.value, frame);
+                    *frame.scopes.lookup(n.name) = val;
                     return val;
                 },
-                [&](const UnaryExpr& n) -> std::int64_t {
-                    std::int64_t v = eval_expr(*n.operand, frame);
+                [&](const IncDecExpr& n) -> std::int32_t {
+                    std::int32_t& slot = *frame.scopes.lookup(n.name);
+                    std::int32_t old_val = slot;
+                    slot = static_cast<std::int32_t>(
+                        static_cast<std::int64_t>(old_val) + (n.is_inc ? 1 : -1));
+                    return n.is_postfix ? old_val : slot;
+                },
+                [&](const UnaryExpr& n) -> std::int32_t {
+                    std::int32_t v = eval_expr(*n.operand, frame);
                     switch (n.op) {
-                        case UnaryOp::Neg: return static_cast<std::int32_t>(-v);
+                        case UnaryOp::Neg: return static_cast<std::int32_t>(-static_cast<std::int64_t>(v));
                         case UnaryOp::Not: return v == 0 ? 1 : 0;
                     }
                     return 0;
                 },
-                [&](const BinaryExpr& n) -> std::int64_t {
+                [&](const BinaryExpr& n) -> std::int32_t {
                     if (n.op == BinaryOp::And) {
-                        if (eval_expr(*n.lhs, frame) == 0) return 0;
-                        return eval_expr(*n.rhs, frame) != 0 ? 1 : 0;
+                        return (eval_expr(*n.lhs, frame) != 0 && eval_expr(*n.rhs, frame) != 0) ? 1 : 0;
                     }
                     if (n.op == BinaryOp::Or) {
-                        if (eval_expr(*n.lhs, frame) != 0) return 1;
-                        return eval_expr(*n.rhs, frame) != 0 ? 1 : 0;
+                        return (eval_expr(*n.lhs, frame) != 0 || eval_expr(*n.rhs, frame) != 0) ? 1 : 0;
                     }
 
                     std::int64_t lhs = eval_expr(*n.lhs, frame);
@@ -310,20 +235,16 @@ private:
                     }
                     return 0;
                 },
-                [&](const CallExpr& n) -> std::int64_t {
+                [&](const CallExpr& n) -> std::int32_t {
                     if (n.callee == "printf") {
-                        return eval_printf(n, expr.loc, frame);
+                        return eval_printf(n, frame);
                     }
-                    auto it = functions_.find(n.callee);
-                    if (it == functions_.end()) {
-                        fail(expr.loc, "unknown function '" + n.callee + "'");
-                    }
-                    std::vector<std::int64_t> args;
+                    std::vector<std::int32_t> args;
                     args.reserve(n.args.size());
                     for (const auto& arg : n.args) {
-                        args.push_back(static_cast<std::int32_t>(eval_expr(*arg, frame)));
+                        args.push_back(eval_expr(*arg, frame));
                     }
-                    return static_cast<std::int32_t>(call_function(*it->second, args));
+                    return call_function(*functions_.at(n.callee), args);
                 },
             },
             expr.node);

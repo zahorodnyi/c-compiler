@@ -1,19 +1,12 @@
 #include "sema.hpp"
+#include "scope.hpp"
 
-#include <sstream>
+#include <format>
 #include <unordered_map>
 
 namespace cc {
 
 namespace {
-
-template <class... Ts>
-struct Overloaded : Ts... {
-    using Ts::operator()...;
-};
-
-template <class... Ts>
-Overloaded(Ts...) -> Overloaded<Ts...>;
 
 enum class ValueType {
     Int,
@@ -24,7 +17,7 @@ enum class ValueType {
 
 struct FunctionSig {
     Type return_type;
-    std::vector<Type> param_types;
+    std::size_t arity;
 };
 
 class SemanticAnalyzer {
@@ -42,37 +35,19 @@ public:
 private:
     std::string_view filename_;
     std::unordered_map<std::string, FunctionSig> functions_;
-    std::vector<std::unordered_map<std::string, Type>> scopes_;
+    ScopeStack<Type> scopes_;
     Type current_return_type_ = Type::Int;
     std::string current_func_name_;
     std::vector<std::string> errors_;
 
     void report(SourceLoc loc, std::string_view msg) {
-        std::ostringstream oss;
-        oss << filename_ << ":" << loc.line << ":" << loc.col << ": error: " << msg;
-        errors_.push_back(oss.str());
+        errors_.push_back(std::format("{}:{}:{}: error: {}", filename_, loc.line, loc.col, msg));
     }
 
-    void push_scope() { scopes_.emplace_back(); }
-    void pop_scope() { scopes_.pop_back(); }
-
-    bool declare_var(const std::string& name, Type type, SourceLoc loc) {
-        auto& current = scopes_.back();
-        if (current.contains(name)) {
-            report(loc, "redefinition of '" + name + "'");
-            return false;
+    void declare_var(const std::string& name, Type type, SourceLoc loc) {
+        if (!scopes_.declare(name, type)) {
+            report(loc, std::format("redefinition of '{}'", name));
         }
-        current.emplace(name, type);
-        return true;
-    }
-
-    const Type* lookup_var(const std::string& name) const {
-        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            if (auto found = it->find(name); found != it->end()) {
-                return &found->second;
-            }
-        }
-        return nullptr;
     }
 
     static bool is_zero_literal(const Expr& expr) {
@@ -80,9 +55,7 @@ private:
             return lit->value == 0;
         }
         if (const auto* un = std::get_if<UnaryExpr>(&expr.node)) {
-            if (un->op == UnaryOp::Neg) {
-                return is_zero_literal(*un->operand);
-            }
+            return un->op == UnaryOp::Neg && is_zero_literal(*un->operand);
         }
         return false;
     }
@@ -95,17 +68,10 @@ private:
                 report(fn.loc, "'printf' is a reserved built-in function");
                 continue;
             }
-            if (functions_.contains(fn.name)) {
-                report(fn.loc, "redefinition of function '" + fn.name + "'");
+            if (!functions_.emplace(fn.name, FunctionSig{fn.return_type, fn.params.size()}).second) {
+                report(fn.loc, std::format("redefinition of function '{}'", fn.name));
                 continue;
             }
-
-            std::vector<Type> params;
-            params.reserve(fn.params.size());
-            for (const auto& p : fn.params) {
-                params.push_back(p.type);
-            }
-            functions_.emplace(fn.name, FunctionSig{fn.return_type, std::move(params)});
 
             if (fn.name == "main") {
                 has_main = true;
@@ -128,10 +94,10 @@ private:
         current_return_type_ = fn.return_type;
         current_func_name_ = fn.name;
 
-        push_scope();
+        scopes_.push();
         for (const auto& param : fn.params) {
             if (param.type == Type::Void) {
-                report(param.loc, "parameter '" + param.name + "' cannot have type 'void'");
+                report(param.loc, std::format("parameter '{}' cannot have type 'void'", param.name));
             } else {
                 declare_var(param.name, param.type, param.loc);
             }
@@ -140,22 +106,22 @@ private:
         for (const auto& stmt : fn.body) {
             check_stmt(*stmt);
         }
-        pop_scope();
+        scopes_.pop();
     }
 
     void check_stmt(const Stmt& stmt) {
         std::visit(
             Overloaded{
                 [&](const BlockStmt& n) {
-                    push_scope();
+                    scopes_.push();
                     for (const auto& s : n.stmts) {
                         check_stmt(*s);
                     }
-                    pop_scope();
+                    scopes_.pop();
                 },
                 [&](const VarDeclStmt& n) {
                     if (n.type == Type::Void) {
-                        report(stmt.loc, "variable '" + n.name + "' cannot have type 'void'");
+                        report(stmt.loc, std::format("variable '{}' cannot have type 'void'", n.name));
                         return;
                     }
                     if (n.init) {
@@ -175,24 +141,22 @@ private:
                     check_stmt(*n.body);
                 },
                 [&](const ForStmt& n) {
-                    push_scope();
+                    scopes_.push();
                     if (n.init) check_stmt(*n.init);
                     if (n.cond) expect_int(*n.cond, "'for' condition");
                     if (n.step) check_expr(*n.step);
                     check_stmt(*n.body);
-                    pop_scope();
+                    scopes_.pop();
                 },
                 [&](const ReturnStmt& n) {
                     if (current_return_type_ == Type::Void) {
                         if (n.value) {
-                            report(stmt.loc, "void function '" + current_func_name_ + "' should not return a value");
+                            report(stmt.loc, std::format("void function '{}' should not return a value", current_func_name_));
                         }
+                    } else if (!n.value) {
+                        report(stmt.loc, std::format("non-void function '{}' must return a value", current_func_name_));
                     } else {
-                        if (!n.value) {
-                            report(stmt.loc, "non-void function '" + current_func_name_ + "' must return a value");
-                        } else {
-                            expect_int(*n.value, "return value");
-                        }
+                        expect_int(*n.value, "return value");
                     }
                 },
                 [&](const ExprStmt& n) {
@@ -207,10 +171,62 @@ private:
     void expect_int(const Expr& expr, std::string_view context) {
         ValueType t = check_expr(expr);
         if (t == ValueType::Void) {
-            report(expr.loc, "cannot use 'void' value in " + std::string(context));
+            report(expr.loc, std::format("cannot use 'void' value in {}", context));
         } else if (t == ValueType::String) {
-            report(expr.loc, "unexpected string literal in " + std::string(context));
+            report(expr.loc, std::format("unexpected string literal in {}", context));
         }
+    }
+
+    ValueType check_printf(const CallExpr& n, SourceLoc loc) {
+        if (n.args.empty()) {
+            report(loc, "'printf' requires a format string");
+            return ValueType::Error;
+        }
+        const auto* fmt_lit = std::get_if<StrLit>(&n.args[0]->node);
+        if (!fmt_lit) {
+            report(n.args[0]->loc, "first argument to 'printf' must be a string literal");
+            return ValueType::Error;
+        }
+        for (std::size_t i = 1; i < n.args.size(); ++i) {
+            expect_int(*n.args[i], "'printf' argument");
+        }
+
+        const std::string& fmt = fmt_lit->value;
+        std::size_t spec_count = 0;
+        bool fmt_ok = true;
+
+        for (std::size_t i = 0; i < fmt.size() && fmt[i] != '\0'; ++i) {
+            if (fmt[i] != '%') continue;
+            if (i + 1 < fmt.size() && fmt[i + 1] == '%') {
+                ++i;
+                continue;
+            }
+            ++i;
+            while (i < fmt.size() && std::string_view("-+ 0#").contains(fmt[i])) ++i;
+            while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') ++i;
+            if (i < fmt.size() && fmt[i] == '.') {
+                ++i;
+                while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') ++i;
+            }
+            if (i >= fmt.size() || fmt[i] == '\0') {
+                report(n.args[0]->loc, "incomplete format specifier in 'printf'");
+                fmt_ok = false;
+                break;
+            }
+            if (!std::string_view("diuxXoc").contains(fmt[i])) {
+                report(n.args[0]->loc, std::format("unsupported format specifier '%{}' in 'printf'", fmt[i]));
+                fmt_ok = false;
+                continue;
+            }
+            ++spec_count;
+        }
+
+        if (fmt_ok && spec_count != n.args.size() - 1) {
+            report(loc, std::format(
+                "'printf' format expects {} argument(s), got {}",
+                spec_count, n.args.size() - 1));
+        }
+        return ValueType::Int;
     }
 
     ValueType check_expr(const Expr& expr) {
@@ -223,19 +239,26 @@ private:
                     return ValueType::String;
                 },
                 [&](const VarExpr& n) -> ValueType {
-                    if (!lookup_var(n.name)) {
-                        report(expr.loc, "use of undeclared identifier '" + n.name + "'");
+                    if (!scopes_.lookup(n.name)) {
+                        report(expr.loc, std::format("use of undeclared identifier '{}'", n.name));
                         return ValueType::Error;
                     }
                     return ValueType::Int;
                 },
                 [&](const AssignExpr& n) -> ValueType {
-                    const Type* var_type = lookup_var(n.name);
-                    if (!var_type) {
-                        report(expr.loc, "use of undeclared identifier '" + n.name + "'");
+                    bool declared = scopes_.lookup(n.name) != nullptr;
+                    if (!declared) {
+                        report(expr.loc, std::format("use of undeclared identifier '{}'", n.name));
                     }
                     expect_int(*n.value, "assignment");
-                    return var_type ? ValueType::Int : ValueType::Error;
+                    return declared ? ValueType::Int : ValueType::Error;
+                },
+                [&](const IncDecExpr& n) -> ValueType {
+                    if (!scopes_.lookup(n.name)) {
+                        report(expr.loc, std::format("use of undeclared identifier '{}'", n.name));
+                        return ValueType::Error;
+                    }
+                    return ValueType::Int;
                 },
                 [&](const UnaryExpr& n) -> ValueType {
                     expect_int(*n.operand, "unary expression");
@@ -251,23 +274,12 @@ private:
                 },
                 [&](const CallExpr& n) -> ValueType {
                     if (n.callee == "printf") {
-                        if (n.args.empty()) {
-                            report(expr.loc, "'printf' requires a format string");
-                            return ValueType::Error;
-                        }
-                        if (!std::holds_alternative<StrLit>(n.args[0]->node)) {
-                            report(n.args[0]->loc, "first argument to 'printf' must be a string literal");
-                            return ValueType::Error;
-                        }
-                        for (std::size_t i = 1; i < n.args.size(); ++i) {
-                            expect_int(*n.args[i], "'printf' argument");
-                        }
-                        return ValueType::Int;
+                        return check_printf(n, expr.loc);
                     }
 
                     auto it = functions_.find(n.callee);
                     if (it == functions_.end()) {
-                        report(expr.loc, "call to undeclared function '" + n.callee + "'");
+                        report(expr.loc, std::format("call to undeclared function '{}'", n.callee));
                         for (const auto& arg : n.args) {
                             check_expr(*arg);
                         }
@@ -275,13 +287,11 @@ private:
                     }
 
                     const auto& sig = it->second;
-                    if (n.args.size() != sig.param_types.size()) {
-                        std::ostringstream oss;
-                        oss << "function '" << n.callee << "' expects " << sig.param_types.size()
-                            << " argument(s), got " << n.args.size();
-                        report(expr.loc, oss.str());
+                    if (n.args.size() != sig.arity) {
+                        report(expr.loc, std::format(
+                            "function '{}' expects {} argument(s), got {}",
+                            n.callee, sig.arity, n.args.size()));
                     }
-
                     for (const auto& arg : n.args) {
                         expect_int(*arg, "function argument");
                     }

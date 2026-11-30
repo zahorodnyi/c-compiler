@@ -2,7 +2,6 @@
 
 #include <expected>
 #include <string>
-#include <string_view>
 
 namespace cc {
 
@@ -21,7 +20,6 @@ struct Options {
     std::string output_file;
 };
 
-void print_usage(std::string_view prog_name);
 std::expected<Options, int> parse_cli(int argc, char* argv[]);
 
 } // namespace cc

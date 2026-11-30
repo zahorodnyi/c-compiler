@@ -3,7 +3,7 @@
 #include "parser.tab.hpp"
 
 #include <cstdlib>
-#include <sstream>
+#include <format>
 #include <string>
 
 extern void yyerror(const char* msg);
@@ -39,6 +39,7 @@ std::string unescape_string(const char* raw, int len) {
                 case '0':  out += '\0'; break;
                 case '\\': out += '\\'; break;
                 case '"':  out += '"'; break;
+                case '\'': out += '\''; break;
                 default:   out += raw[i]; break;
             }
         } else {
@@ -50,7 +51,7 @@ std::string unescape_string(const char* raw, int len) {
 
 } // namespace
 
-void lexer_reset(const char*) {
+void lexer_reset() {
     yylineno = 1;
     g_column = 1;
 }
@@ -125,10 +126,7 @@ void lexer_reset(const char*) {
 [+\-*/%<>=!;(),{}]      { return static_cast<unsigned char>(yytext[0]); }
 
 .                       {
-                            std::ostringstream oss;
-                            oss << "unexpected character '" << yytext[0] << "'";
-                            std::string err = oss.str();
-                            yyerror(err.c_str());
+                            yyerror(std::format("unexpected character '{}'", yytext[0]).c_str());
                             return 256;
                         }
 

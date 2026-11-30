@@ -3,8 +3,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <span>
+#include <string_view>
 
 namespace cc {
+
+namespace {
 
 void print_usage(std::string_view prog_name) {
     std::cout
@@ -19,6 +22,8 @@ void print_usage(std::string_view prog_name) {
         << "  -h, --help    Show this help message\n"
         << "  -v, --version Show version information\n";
 }
+
+} // namespace
 
 std::expected<Options, int> parse_cli(int argc, char* argv[]) {
     if (argc <= 1) {

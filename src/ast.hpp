@@ -10,6 +10,14 @@
 
 namespace cc {
 
+template <class... Ts>
+struct Overloaded : Ts... {
+    using Ts::operator()...;
+};
+
+template <class... Ts>
+Overloaded(Ts...) -> Overloaded<Ts...>;
+
 struct SourceLoc {
     int line = 1;
     int col = 1;
@@ -64,6 +72,12 @@ struct AssignExpr {
     ExprPtr value;
 };
 
+struct IncDecExpr {
+    std::string name;
+    bool is_inc;
+    bool is_postfix;
+};
+
 struct UnaryExpr {
     UnaryOp op;
     ExprPtr operand;
@@ -86,6 +100,7 @@ struct Expr {
         StrLit,
         VarExpr,
         AssignExpr,
+        IncDecExpr,
         UnaryExpr,
         BinaryExpr,
         CallExpr>;

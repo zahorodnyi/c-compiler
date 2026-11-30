@@ -33,8 +33,11 @@ $(BUILD_DIR):
 $(TARGET): $(OBJS) | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS)
 
-$(BUILD_DIR)/%.tab.cpp $(BUILD_DIR)/%.tab.hpp: $(SRC_DIR)/%.y | $(BUILD_DIR)
-	$(YACC) -d -v -o $(BUILD_DIR)/$*.tab.cpp $<
+$(BISON_C): $(SRC_DIR)/parser.y | $(BUILD_DIR)
+	$(YACC) -d -v -o $@ $<
+
+$(BISON_H): $(BISON_C)
+	@:
 
 $(FLEX_C): $(SRC_DIR)/lexer.l $(BISON_H) | $(BUILD_DIR)
 	$(LEX) -o $@ $<

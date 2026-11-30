@@ -1,25 +1,19 @@
 #include "ast.hpp"
 
+#include <format>
 #include <ostream>
-#include <sstream>
 
 namespace cc {
 
 namespace {
 
-template <class... Ts>
-struct Overloaded : Ts... {
-    using Ts::operator()...;
+struct DumpNode {
+    std::string_view kind;
+    std::string text_label;
+    std::string json_label;
+    SourceLoc loc;
+    std::vector<DumpNode> children;
 };
-
-template <class... Ts>
-Overloaded(Ts...) -> Overloaded<Ts...>;
-
-void indent_to(std::ostream& out, int depth) {
-    for (int i = 0; i < depth; ++i) {
-        out << "  ";
-    }
-}
 
 std::string escape_text(std::string_view s) {
     std::string res;
@@ -50,8 +44,7 @@ void write_json_str(std::ostream& out, std::string_view s) {
             case '\t': out << "\\t"; break;
             default:
                 if (c < 0x20) {
-                    const char hex[] = "0123456789abcdef";
-                    out << "\\u00" << hex[(c >> 4) & 0xf] << hex[c & 0xf];
+                    out << std::format("\\u{:04x}", static_cast<unsigned>(c));
                 } else {
                     out << static_cast<char>(c);
                 }
@@ -61,233 +54,173 @@ void write_json_str(std::ostream& out, std::string_view s) {
     out << '"';
 }
 
-void dump_expr_text(const Expr& expr, std::ostream& out, int depth) {
-    indent_to(out, depth);
-    std::visit(
-        Overloaded{
-            [&](const IntLit& n) {
-                out << "IntLit " << n.value << "\n";
-            },
-            [&](const StrLit& n) {
-                out << "StrLit \"" << escape_text(n.value) << "\"\n";
-            },
-            [&](const VarExpr& n) {
-                out << "VarExpr " << n.name << "\n";
-            },
-            [&](const AssignExpr& n) {
-                out << "AssignExpr " << n.name << " =\n";
-                dump_expr_text(*n.value, out, depth + 1);
-            },
-            [&](const UnaryExpr& n) {
-                out << "UnaryExpr " << unary_op_str(n.op) << "\n";
-                dump_expr_text(*n.operand, out, depth + 1);
-            },
-            [&](const BinaryExpr& n) {
-                out << "BinaryExpr " << binary_op_str(n.op) << "\n";
-                dump_expr_text(*n.lhs, out, depth + 1);
-                dump_expr_text(*n.rhs, out, depth + 1);
-            },
-            [&](const CallExpr& n) {
-                out << "CallExpr " << n.callee << "\n";
-                for (const auto& arg : n.args) {
-                    dump_expr_text(*arg, out, depth + 1);
-                }
-            },
-        },
-        expr.node);
+std::string format_inc_dec(const IncDecExpr& n) {
+    std::string_view op = n.is_inc ? "++" : "--";
+    return n.is_postfix ? std::format("{}{}", n.name, op)
+                        : std::format("{}{}", op, n.name);
 }
 
-void dump_stmt_text(const Stmt& stmt, std::ostream& out, int depth) {
-    indent_to(out, depth);
-    std::visit(
-        Overloaded{
-            [&](const BlockStmt& n) {
-                out << "BlockStmt\n";
-                for (const auto& s : n.stmts) {
-                    dump_stmt_text(*s, out, depth + 1);
-                }
-            },
-            [&](const VarDeclStmt& n) {
-                out << "VarDeclStmt " << type_name(n.type) << " " << n.name << "\n";
-                if (n.init) {
-                    dump_expr_text(*n.init, out, depth + 1);
-                }
-            },
-            [&](const IfStmt& n) {
-                out << "IfStmt\n";
-                dump_expr_text(*n.cond, out, depth + 1);
-                dump_stmt_text(*n.then_branch, out, depth + 1);
-                if (n.else_branch) {
-                    dump_stmt_text(*n.else_branch, out, depth + 1);
-                }
-            },
-            [&](const WhileStmt& n) {
-                out << "WhileStmt\n";
-                dump_expr_text(*n.cond, out, depth + 1);
-                dump_stmt_text(*n.body, out, depth + 1);
-            },
-            [&](const ForStmt& n) {
-                out << "ForStmt\n";
-                if (n.init) dump_stmt_text(*n.init, out, depth + 1);
-                if (n.cond) dump_expr_text(*n.cond, out, depth + 1);
-                if (n.step) dump_expr_text(*n.step, out, depth + 1);
-                dump_stmt_text(*n.body, out, depth + 1);
-            },
-            [&](const ReturnStmt& n) {
-                out << "ReturnStmt\n";
-                if (n.value) {
-                    dump_expr_text(*n.value, out, depth + 1);
-                }
-            },
-            [&](const ExprStmt& n) {
-                out << "ExprStmt\n";
-                if (n.expr) {
-                    dump_expr_text(*n.expr, out, depth + 1);
-                }
-            },
-        },
-        stmt.node);
+std::string format_signature(const FunctionDecl& fn) {
+    std::string sig = std::format("{} {}(", type_name(fn.return_type), fn.name);
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+        if (i > 0) sig += ", ";
+        sig += std::format("{} {}", type_name(fn.params[i].type), fn.params[i].name);
+    }
+    sig += ')';
+    return sig;
 }
 
-struct JsonNode {
-    std::string kind;
-    std::string label;
-    SourceLoc loc;
-    std::vector<JsonNode> children;
-};
-
-JsonNode build_expr_json(const Expr& expr) {
+DumpNode build_expr_node(const Expr& expr) {
     return std::visit(
         Overloaded{
-            [&](const IntLit& n) -> JsonNode {
-                return {"IntLit", std::to_string(n.value), expr.loc, {}};
+            [&](const IntLit& n) -> DumpNode {
+                std::string s = std::to_string(n.value);
+                return {"IntLit", s, s, expr.loc, {}};
             },
-            [&](const StrLit& n) -> JsonNode {
-                return {"StrLit", "\"" + escape_text(n.value) + "\"", expr.loc, {}};
+            [&](const StrLit& n) -> DumpNode {
+                std::string s = "\"" + escape_text(n.value) + "\"";
+                return {"StrLit", s, s, expr.loc, {}};
             },
-            [&](const VarExpr& n) -> JsonNode {
-                return {"VarExpr", n.name, expr.loc, {}};
+            [&](const VarExpr& n) -> DumpNode {
+                return {"VarExpr", n.name, n.name, expr.loc, {}};
             },
-            [&](const AssignExpr& n) -> JsonNode {
-                return {"AssignExpr", n.name + " =", expr.loc, {build_expr_json(*n.value)}};
+            [&](const AssignExpr& n) -> DumpNode {
+                std::string s = n.name + " =";
+                return {"AssignExpr", s, s, expr.loc, {build_expr_node(*n.value)}};
             },
-            [&](const UnaryExpr& n) -> JsonNode {
-                return {"UnaryExpr", std::string(unary_op_str(n.op)), expr.loc, {build_expr_json(*n.operand)}};
+            [&](const IncDecExpr& n) -> DumpNode {
+                std::string s = format_inc_dec(n);
+                return {"UnaryExpr", s, s, expr.loc, {}};
             },
-            [&](const BinaryExpr& n) -> JsonNode {
-                return {
-                    "BinaryExpr",
-                    std::string(binary_op_str(n.op)),
-                    expr.loc,
-                    {build_expr_json(*n.lhs), build_expr_json(*n.rhs)},
-                };
+            [&](const UnaryExpr& n) -> DumpNode {
+                std::string s(unary_op_str(n.op));
+                return {"UnaryExpr", s, s, expr.loc, {build_expr_node(*n.operand)}};
             },
-            [&](const CallExpr& n) -> JsonNode {
-                std::vector<JsonNode> kids;
+            [&](const BinaryExpr& n) -> DumpNode {
+                std::string s(binary_op_str(n.op));
+                return {"BinaryExpr", s, s, expr.loc, {build_expr_node(*n.lhs), build_expr_node(*n.rhs)}};
+            },
+            [&](const CallExpr& n) -> DumpNode {
+                std::vector<DumpNode> kids;
                 kids.reserve(n.args.size());
                 for (const auto& arg : n.args) {
-                    kids.push_back(build_expr_json(*arg));
+                    kids.push_back(build_expr_node(*arg));
                 }
-                return {"CallExpr", n.callee + "()", expr.loc, std::move(kids)};
+                return {"CallExpr", n.callee, n.callee + "()", expr.loc, std::move(kids)};
             },
         },
         expr.node);
 }
 
-JsonNode build_stmt_json(const Stmt& stmt) {
+DumpNode build_stmt_node(const Stmt& stmt) {
     return std::visit(
         Overloaded{
-            [&](const BlockStmt& n) -> JsonNode {
-                std::vector<JsonNode> kids;
+            [&](const BlockStmt& n) -> DumpNode {
+                std::vector<DumpNode> kids;
                 kids.reserve(n.stmts.size());
                 for (const auto& s : n.stmts) {
-                    kids.push_back(build_stmt_json(*s));
+                    kids.push_back(build_stmt_node(*s));
                 }
-                return {"BlockStmt", "{...}", stmt.loc, std::move(kids)};
+                return {"BlockStmt", "", "{...}", stmt.loc, std::move(kids)};
             },
-            [&](const VarDeclStmt& n) -> JsonNode {
-                std::vector<JsonNode> kids;
-                if (n.init) {
-                    kids.push_back(build_expr_json(*n.init));
-                }
-                std::string label = std::string(type_name(n.type)) + " " + n.name;
-                return {"VarDeclStmt", std::move(label), stmt.loc, std::move(kids)};
+            [&](const VarDeclStmt& n) -> DumpNode {
+                std::vector<DumpNode> kids;
+                if (n.init) kids.push_back(build_expr_node(*n.init));
+                std::string s = std::format("{} {}", type_name(n.type), n.name);
+                return {"VarDeclStmt", s, s, stmt.loc, std::move(kids)};
             },
-            [&](const IfStmt& n) -> JsonNode {
-                std::vector<JsonNode> kids;
-                kids.push_back(build_expr_json(*n.cond));
-                kids.push_back(build_stmt_json(*n.then_branch));
-                if (n.else_branch) {
-                    kids.push_back(build_stmt_json(*n.else_branch));
-                }
-                return {"IfStmt", n.else_branch ? "if / else" : "if", stmt.loc, std::move(kids)};
+            [&](const IfStmt& n) -> DumpNode {
+                std::vector<DumpNode> kids;
+                kids.push_back(build_expr_node(*n.cond));
+                kids.push_back(build_stmt_node(*n.then_branch));
+                if (n.else_branch) kids.push_back(build_stmt_node(*n.else_branch));
+                return {"IfStmt", "", n.else_branch ? "if / else" : "if", stmt.loc, std::move(kids)};
             },
-            [&](const WhileStmt& n) -> JsonNode {
-                return {
-                    "WhileStmt",
-                    "while",
-                    stmt.loc,
-                    {build_expr_json(*n.cond), build_stmt_json(*n.body)},
-                };
+            [&](const WhileStmt& n) -> DumpNode {
+                return {"WhileStmt", "", "while", stmt.loc, {build_expr_node(*n.cond), build_stmt_node(*n.body)}};
             },
-            [&](const ForStmt& n) -> JsonNode {
-                std::vector<JsonNode> kids;
-                if (n.init) kids.push_back(build_stmt_json(*n.init));
-                if (n.cond) kids.push_back(build_expr_json(*n.cond));
-                if (n.step) kids.push_back(build_expr_json(*n.step));
-                kids.push_back(build_stmt_json(*n.body));
-                return {"ForStmt", "for", stmt.loc, std::move(kids)};
+            [&](const ForStmt& n) -> DumpNode {
+                std::vector<DumpNode> kids;
+                if (n.init) kids.push_back(build_stmt_node(*n.init));
+                if (n.cond) kids.push_back(build_expr_node(*n.cond));
+                if (n.step) kids.push_back(build_expr_node(*n.step));
+                kids.push_back(build_stmt_node(*n.body));
+                return {"ForStmt", "", "for", stmt.loc, std::move(kids)};
             },
-            [&](const ReturnStmt& n) -> JsonNode {
-                std::vector<JsonNode> kids;
-                if (n.value) {
-                    kids.push_back(build_expr_json(*n.value));
-                }
-                return {"ReturnStmt", "return", stmt.loc, std::move(kids)};
+            [&](const ReturnStmt& n) -> DumpNode {
+                std::vector<DumpNode> kids;
+                if (n.value) kids.push_back(build_expr_node(*n.value));
+                return {"ReturnStmt", "", "return", stmt.loc, std::move(kids)};
             },
-            [&](const ExprStmt& n) -> JsonNode {
-                std::vector<JsonNode> kids;
-                if (n.expr) {
-                    kids.push_back(build_expr_json(*n.expr));
-                }
-                return {"ExprStmt", "expr", stmt.loc, std::move(kids)};
+            [&](const ExprStmt& n) -> DumpNode {
+                std::vector<DumpNode> kids;
+                if (n.expr) kids.push_back(build_expr_node(*n.expr));
+                return {"ExprStmt", "", "expr", stmt.loc, std::move(kids)};
             },
         },
         stmt.node);
 }
 
-void write_json_node(const JsonNode& node, std::ostream& out, int depth) {
-    indent_to(out, depth);
-    out << "{\n";
-    indent_to(out, depth + 1);
-    out << "\"kind\": ";
+DumpNode build_program_node(const Program& program) {
+    DumpNode root{"Program", "", "TranslationUnit", {1, 1}, {}};
+    root.children.reserve(program.functions.size());
+
+    for (const auto& fn : program.functions) {
+        std::string sig = format_signature(fn);
+        DumpNode fn_node{"FunctionDecl", sig, sig, fn.loc, {}};
+        for (const auto& param : fn.params) {
+            std::string p = std::format("{} {}", type_name(param.type), param.name);
+            fn_node.children.push_back({"Param", p, p, param.loc, {}});
+        }
+        for (const auto& stmt : fn.body) {
+            fn_node.children.push_back(build_stmt_node(*stmt));
+        }
+        root.children.push_back(std::move(fn_node));
+    }
+    return root;
+}
+
+void write_text_node(const DumpNode& node, std::ostream& out, int depth) {
+    if (node.kind == "Param") {
+        return;
+    }
+    out << std::string(static_cast<std::size_t>(depth * 2), ' ') << node.kind;
+    if (!node.text_label.empty()) {
+        out << ' ' << node.text_label;
+    }
+    out << '\n';
+    for (const auto& child : node.children) {
+        write_text_node(child, out, depth + 1);
+    }
+}
+
+void write_json_node(const DumpNode& node, std::ostream& out, int depth) {
+    std::string pad(static_cast<std::size_t>(depth * 2), ' ');
+    std::string inner(static_cast<std::size_t>((depth + 1) * 2), ' ');
+
+    out << pad << "{\n"
+        << inner << "\"kind\": ";
     write_json_str(out, node.kind);
-    out << ",\n";
-    indent_to(out, depth + 1);
-    out << "\"label\": ";
-    write_json_str(out, node.label);
-    out << ",\n";
-    indent_to(out, depth + 1);
-    out << "\"line\": " << node.loc.line << ",\n";
-    indent_to(out, depth + 1);
-    out << "\"col\": " << node.loc.col;
+    out << ",\n"
+        << inner << "\"label\": ";
+    write_json_str(out, node.json_label);
+    out << ",\n"
+        << inner << "\"line\": " << node.loc.line << ",\n"
+        << inner << "\"col\": " << node.loc.col;
+
     if (!node.children.empty()) {
-        out << ",\n";
-        indent_to(out, depth + 1);
-        out << "\"children\": [\n";
+        out << ",\n" << inner << "\"children\": [\n";
         for (std::size_t i = 0; i < node.children.size(); ++i) {
             write_json_node(node.children[i], out, depth + 2);
             if (i + 1 < node.children.size()) {
-                out << ",";
+                out << ',';
             }
-            out << "\n";
+            out << '\n';
         }
-        indent_to(out, depth + 1);
-        out << "]";
+        out << inner << ']';
     }
-    out << "\n";
-    indent_to(out, depth);
-    out << "}";
+
+    out << '\n' << pad << '}';
 }
 
 } // namespace
@@ -328,51 +261,12 @@ std::string_view binary_op_str(BinaryOp op) {
 }
 
 void dump_ast_text(const Program& program, std::ostream& out) {
-    out << "Program\n";
-    for (const auto& fn : program.functions) {
-        indent_to(out, 1);
-        out << "FunctionDecl " << type_name(fn.return_type) << " " << fn.name << "(";
-        for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (i > 0) out << ", ";
-            out << type_name(fn.params[i].type) << " " << fn.params[i].name;
-        }
-        out << ")\n";
-        for (const auto& stmt : fn.body) {
-            dump_stmt_text(*stmt, out, 2);
-        }
-    }
+    write_text_node(build_program_node(program), out, 0);
 }
 
 void dump_ast_json(const Program& program, std::ostream& out) {
-    JsonNode root{"Program", "TranslationUnit", {1, 1}, {}};
-    root.children.reserve(program.functions.size());
-
-    for (const auto& fn : program.functions) {
-        std::ostringstream sig;
-        sig << type_name(fn.return_type) << " " << fn.name << "(";
-        for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (i > 0) sig << ", ";
-            sig << type_name(fn.params[i].type) << " " << fn.params[i].name;
-        }
-        sig << ")";
-
-        JsonNode fn_node{"FunctionDecl", sig.str(), fn.loc, {}};
-        for (const auto& param : fn.params) {
-            fn_node.children.push_back({
-                "Param",
-                std::string(type_name(param.type)) + " " + param.name,
-                param.loc,
-                {},
-            });
-        }
-        for (const auto& stmt : fn.body) {
-            fn_node.children.push_back(build_stmt_json(*stmt));
-        }
-        root.children.push_back(std::move(fn_node));
-    }
-
-    write_json_node(root, out, 0);
-    out << "\n";
+    write_json_node(build_program_node(program), out, 0);
+    out << '\n';
 }
 
 } // namespace cc
